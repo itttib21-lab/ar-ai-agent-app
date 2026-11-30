@@ -1278,3 +1278,113 @@ svg {
   color: #9cf2d4;
   font: 12px var(--mono);
 }
+.model-catalog {
+  display: grid;
+  gap: 6px;
+  margin: 12px 0;
+}
+.catalog-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid #303c4f;
+  border-radius: 7px;
+  background: #1a222d;
+  padding: 8px;
+}
+.catalog-row strong {
+  font-size: 12px;
+}
+.catalog-row small {
+  display: block;
+  color: #96a5b9;
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
+.catalog-row button {
+  flex: none;
+}
+.download-progress {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 7px;
+  margin: 10px 0;
+}
+.download-progress label {
+  grid-column: 1/-1;
+  margin: 0;
+}
+.download-progress progress {
+  width: 100%;
+  accent-color: var(--mint);
+}
+.dialog {
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+}
+.composer {
+  position: relative;
+}
+.command-menu {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: 1;
+  border: 1px solid #344354;
+  border-radius: 8px;
+  background: #1a222d;
+  box-shadow: 0 10px 24px #0006;
+}
+.command-menu:empty {
+  display: none;
+}
+.command-item {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  text-align: left;
+  border-radius: 5px;
+  font-size: 11px;
+}
+.command-item:hover:not(:disabled) {
+  background: #263d37;
+  color: #e0fff4;
+}
+.command-item:disabled {
+  opacity: 0.4;
+}
+.command-item code {
+  min-width: 52px;
+  color: var(--mint);
+}
+.context-button {
+  margin-left: auto;
+  margin-right: 7px;
+  flex: none;
+}
+.context-list {
+  max-height: 32vh;
+  overflow: auto;
+  margin-top: 8px;
+}
+.context-list label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px;
+}
+.context-list label:hover {
+  background: #253042;
+}
+.context-list input {
+  width: auto;
+  accent-color: var(--mint);
+}
+.context-list span {
+  overflow-wrap: anywhere;
+}

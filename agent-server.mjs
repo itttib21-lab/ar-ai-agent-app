@@ -1,5 +1,6 @@
 import express from "express";
 import { shareable, textLimit } from "./src/project.js";
+import { jsonLines, modelCatalog } from "./src/local-models.js";
 
 const OLLAMA_ENDPOINT = "http://127.0.0.1:11434";
 const OLLAMA_UNAVAILABLE =
@@ -57,6 +58,7 @@ export function createApp({
   const arenaModel = env.ARENA_MODEL || "coding-router-preview";
   const openAIKey = env.OPENAI_API_KEY?.trim();
   let ollamaModel;
+  let activePull = false;
   let openAIEnabled = Boolean(openAIKey);
   const status = () => {
     const provider = ollamaModel
@@ -153,6 +155,79 @@ export function createApp({
         res.status(502).json({ error: OLLAMA_UNAVAILABLE });
       }
     });
+    app.post("/api/ollama/pull", async (req, res) => {
+      const model = req.body?.model;
+      if (!modelCatalog.some((item) => item.id === model)) {
+        return res
+          .status(400)
+          .json({ error: "Выберите модель из локального каталога." });
+      }
+      if (activePull)
+        return res
+          .status(409)
+          .json({ error: "Дождитесь завершения текущей загрузки." });
+      activePull = true;
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      res.once("close", abort);
+      const send = (event) => res.write(JSON.stringify(event) + "\n");
+      try {
+        const response = await request(OLLAMA_ENDPOINT + "/api/pull", {
+          method: "POST",
+          redirect: "error",
+          signal: AbortSignal.any([
+            controller.signal,
+            AbortSignal.timeout(14400000),
+          ]),
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ model, stream: true }),
+        });
+        if (!response.ok) {
+          await response.body?.cancel();
+          return res
+            .status(502)
+            .json({
+              error:
+                "Ollama не начала загрузку. Проверьте интернет и свободное место.",
+            });
+        }
+        res.set("Content-Type", "application/x-ndjson; charset=utf-8");
+        res.flushHeaders();
+        for await (const entry of jsonLines(response.body)) {
+          if (controller.signal.aborted) return;
+          if (entry?.error) throw Error("Ollama pull failed");
+          if (entry?.status === "success") {
+            send({ type: "done" });
+            return;
+          }
+          const percent =
+            Number.isFinite(entry?.total) &&
+            entry.total > 0 &&
+            Number.isFinite(entry?.completed)
+              ? Math.min(
+                  100,
+                  Math.max(
+                    0,
+                    Math.floor((100 * entry.completed) / entry.total),
+                  ),
+                )
+              : null;
+          send({ type: "progress", percent });
+        }
+        throw Error("Incomplete download");
+      } catch {
+        if (!controller.signal.aborted) {
+          const error =
+            "Загрузка не завершилась. Проверьте Ollama, интернет и свободное место.";
+          if (res.headersSent) send({ type: "error", error });
+          else res.status(502).json({ error });
+        }
+      } finally {
+        res.off("close", abort);
+        activePull = false;
+        res.end();
+      }
+    });
     app.post("/api/ollama", async (req, res) => {
       if (req.body?.disconnect === true) {
         ollamaModel = undefined;
@@ -166,12 +241,10 @@ export function createApp({
       }
       try {
         if (!(await installedModels(request)).includes(model)) {
-          return res
-            .status(400)
-            .json({
-              error:
-                "Эта модель не найдена среди установленных локальных моделей Ollama.",
-            });
+          return res.status(400).json({
+            error:
+              "Эта модель не найдена среди установленных локальных моделей Ollama.",
+          });
         }
         ollamaModel = model;
         arenaKey = undefined;
@@ -197,12 +270,10 @@ export function createApp({
       model: expectedModel,
     } = req.body || {};
     if (desktop && (expectedProvider !== provider || expectedModel !== model)) {
-      return res
-        .status(409)
-        .json({
-          error:
-            "Активная модель изменилась. Обновите страницу, проверьте выбранную модель и повторите запрос.",
-        });
+      return res.status(409).json({
+        error:
+          "Активная модель изменилась. Обновите страницу, проверьте выбранную модель и повторите запрос.",
+      });
     }
     if (
       typeof prompt !== "string" ||
@@ -240,12 +311,10 @@ export function createApp({
     ];
     try {
       if (local && !(await installedModels(request)).includes(model)) {
-        return res
-          .status(502)
-          .json({
-            error:
-              "Локальная модель больше не установлена. Выберите модель Ollama заново.",
-          });
+        return res.status(502).json({
+          error:
+            "Локальная модель больше не установлена. Выберите модель Ollama заново.",
+        });
       }
       const response = await request(endpoint, {
         method: "POST",
@@ -258,7 +327,7 @@ export function createApp({
           model,
           messages,
           ...(local
-            ? { stream: false, format: "json" }
+            ? { stream: false, format: "json", options: { num_ctx: 8192 } }
             : arena
               ? {}
               : { response_format: { type: "json_object" } }),

@@ -227,3 +227,68 @@ test("Ollama reports missing local server and is not exposed by the web preview"
   assert.equal(response.status, 502);
   assert.match((await response.json()).error, /Запустите Ollama/);
 });
+
+test("desktop downloads only catalog entries and streams sanitized progress", async (t) => {
+  const calls = [];
+  const call = await server(t, {
+    desktop: true,
+    env: {},
+    request: async (url, init) => {
+      calls.push(url);
+      assert.equal(init.headers.Authorization, undefined);
+      assert.equal(init.redirect, "error");
+      assert.deepEqual(JSON.parse(init.body), {
+        model: "qwen3.5:4b",
+        stream: true,
+      });
+      const stream = new ReadableStream({
+        start(controller) {
+          for (const chunk of [
+            '{"status":"downloading","completed":',
+            '20,"total":100,"digest":"do not forward"}\n{"status":"success"}\n',
+          ])
+            controller.enqueue(new TextEncoder().encode(chunk));
+          controller.close();
+        },
+      });
+      return new Response(stream);
+    },
+  });
+  assert.equal(
+    (await call("/api/ollama/pull", { model: "qwen3.5:cloud" })).status,
+    400,
+  );
+  assert.equal(
+    (
+      await call(
+        "/api/ollama/pull",
+        { model: "qwen3.5:4b" },
+        { Origin: "https://example.invalid" },
+      )
+    ).status,
+    403,
+  );
+  assert.equal(calls.length, 0);
+  const result = await call("/api/ollama/pull", { model: "qwen3.5:4b" });
+  assert.equal(result.status, 200);
+  assert.match(result.headers.get("content-type"), /application\/x-ndjson/);
+  assert.deepEqual((await result.text()).trim().split("\n").map(JSON.parse), [
+    { type: "progress", percent: 20 },
+    { type: "done" },
+  ]);
+  assert.deepEqual(calls, ["http://127.0.0.1:11434/api/pull"]);
+});
+
+test("missing completion in an Ollama download is not reported as success", async (t) => {
+  const call = await server(t, {
+    desktop: true,
+    env: {},
+    request: async () => new Response('{"status":"verifying"}\n'),
+  });
+  const result = await call("/api/ollama/pull", { model: "qwen3.5:4b" });
+  const events = (await result.text()).trim().split("\n").map(JSON.parse);
+  assert.deepEqual(
+    events.map((e) => e.type),
+    ["progress", "error"],
+  );
+});

@@ -41,7 +41,16 @@ import {
   writeToFolder,
   diffLines,
 } from "./project.js";
+import { jsonLines, modelCatalog } from "./local-models.js";
 import "./style.css";
+
+const commands = [
+  ["/model", "Выбрать или скачать модель"],
+  ["/files", "Прикрепить файлы проекта"],
+  ["/new", "Начать новый чат"],
+  ["/help", "Показать команды"],
+];
+const maxExtraFiles = 7;
 
 const introActions = [
   {
@@ -375,7 +384,10 @@ function App() {
     [connecting, setConnecting] = useState(false),
     [providerTab, setProviderTab] = useState("ollama"),
     [ollamaModels, setOllamaModels] = useState(null),
-    [ollamaChoice, setOllamaChoice] = useState("");
+    [ollamaChoice, setOllamaChoice] = useState(""),
+    [downloadState, setDownloadState] = useState(null),
+    [extraFiles, setExtraFiles] = useState([]),
+    [contextQuery, setContextQuery] = useState("");
   const [review, setReview] = useState(null),
     [error, setError] = useState(""),
     [cursor, setCursor] = useState([1, 1]),
@@ -393,7 +405,8 @@ function App() {
     importInput = useRef(null),
     end = useRef(null),
     writeLock = useRef(false),
-    projectVersion = useRef(0);
+    projectVersion = useRef(0),
+    downloadAbort = useRef(null);
   const content = owns(files, active) ? files[active] : "",
     lines = content.split("\n");
   const diff = useMemo(
@@ -467,6 +480,7 @@ function App() {
     setCollapsed(new Set());
     setModal(null);
     setThread([]);
+    setExtraFiles([]);
     setReview(null);
     log(`Открыта папка ${name}. Файлов: ${paths.length}.`);
   }
@@ -509,10 +523,13 @@ function App() {
     }
   }
   function showModal(type) {
+    if (type === "context") setContextQuery("");
     if (type === "arena") {
       setProviderTab(model.provider === "arena" ? "arena" : "ollama");
       setOllamaModels(null);
       setOllamaChoice("");
+      setDownloadState(null);
+      if (model.provider === "ollama") ollamaAction("list");
     }
     setError("");
     setNewPath("");
@@ -614,7 +631,46 @@ function App() {
       setConnecting(false);
     }
   }
-  async function ollamaAction(action) {
+  async function pullModel(id) {
+    if (downloadAbort.current) return;
+    const controller = new AbortController();
+    downloadAbort.current = controller;
+    setConnecting(true);
+    setError("");
+    setDownloadState({ id, percent: null });
+    try {
+      const response = await fetch("/api/ollama/pull", {
+        method: "POST",
+        signal: controller.signal,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model: id }),
+      });
+      if (!response.ok)
+        throw Error(
+          (await response.json()).error || "Не удалось скачать модель.",
+        );
+      let done = false;
+      for await (const event of jsonLines(response.body)) {
+        if (event.type === "error") throw Error(event.error);
+        if (event.type === "done") {
+          done = true;
+          break;
+        }
+        setDownloadState({ id, percent: event.percent });
+      }
+      if (!done) throw Error("Загрузка не завершилась.");
+      log(`Модель скачана: ${id}`);
+      await ollamaAction("list", id);
+    } catch (e) {
+      if (!controller.signal.aborted)
+        setError(e.message || "Не удалось скачать модель.");
+    } finally {
+      downloadAbort.current = null;
+      setDownloadState(null);
+      setConnecting(false);
+    }
+  }
+  async function ollamaAction(action, preferred) {
     setConnecting(true);
     setError("");
     if (action === "list") {
@@ -641,7 +697,11 @@ function App() {
         throw Error(result.error || "Ошибка подключения к Ollama.");
       if (action === "list") {
         setOllamaModels(result.models);
-        setOllamaChoice(result.models[0] || "");
+        setOllamaChoice(
+          result.models.includes(preferred || model.model)
+            ? preferred || model.model
+            : result.models[0] || "",
+        );
       } else {
         setModel(result);
         setModal(null);
@@ -657,17 +717,33 @@ function App() {
       setConnecting(false);
     }
   }
+  function runCommand(command) {
+    setMessage("");
+    if (command === "/model") showModal(model.desktop ? "arena" : "commands");
+    if (command === "/files") showModal("context");
+    if (command === "/help") showModal("commands");
+    if (command === "/new") setThread([]);
+  }
+  const contextPaths = [
+    ...new Set([...(attach ? [active] : []), ...extraFiles]),
+  ].filter((p) => owns(files, p) && shareable(p));
   async function send(value = message) {
     const prompt = value.trim();
     if (!prompt || busy) return;
+    if (commands.some(([command]) => command === prompt.toLowerCase())) {
+      runCommand(prompt.toLowerCase());
+      return;
+    }
     const version = projectVersion.current;
     setBusy(true);
     setMessage("");
     setThread((t) => [...t, { role: "user", message: prompt }]);
     try {
       let reply;
-      const context =
-        attach && shareable(active) ? [{ path: active, content }] : [];
+      const context = contextPaths.map((path) => ({
+        path,
+        content: files[path].slice(0, 12001),
+      }));
       if (model.mode === "ai") {
         const response = await fetch("/api/agent", {
           method: "POST",
@@ -677,7 +753,7 @@ function App() {
             provider: model.provider,
             model: model.model,
             files: context,
-            active: context[0]?.path,
+            active: contextPaths.includes(active) ? active : undefined,
           }),
         });
         reply = await response.json();
@@ -1203,9 +1279,28 @@ function App() {
                   send();
                 }}
               >
+                {message.trim().startsWith("/") && !busy && (
+                  <div className="command-menu" aria-label="Команды агента">
+                    {commands
+                      .filter(([command]) =>
+                        command.startsWith(message.trim().toLowerCase()),
+                      )
+                      .map(([command, description]) => (
+                        <button
+                          className="command-item"
+                          type="button"
+                          key={command}
+                          onClick={() => runCommand(command)}
+                        >
+                          <code>{command}</code>
+                          <span>{description}</span>
+                        </button>
+                      ))}
+                  </div>
+                )}
                 <textarea
                   aria-label="Задача для агента"
-                  placeholder="Опишите задачу для агента…"
+                  placeholder="Задача для агента или / для команд…"
                   value={message}
                   maxLength={8000}
                   onChange={(e) => setMessage(e.target.value)}
@@ -1246,6 +1341,15 @@ function App() {
                     )}
                   </button>
                   <button
+                    className="attachment context-button"
+                    type="button"
+                    onClick={() => showModal("context")}
+                    aria-label="Файлы контекста"
+                    title="Файлы контекста (/files)"
+                  >
+                    <Plus size={13} /> {contextPaths.length}
+                  </button>
+                  <button
                     className="send"
                     type="submit"
                     title="Отправить"
@@ -1258,10 +1362,10 @@ function App() {
               </form>
               <p className="chat-note">
                 <ShieldCheck size={13} />{" "}
-                {model.mode === "ai" && attach && shareable(active)
+                {model.mode === "ai" && contextPaths.length > 0
                   ? model.provider === "ollama"
-                    ? "Файл обрабатывается на этом компьютере"
-                    : "Прикреплённый файл передаётся модели"
+                    ? "Файлы обрабатываются на этом компьютере"
+                    : "Прикреплённые файлы передаются модели"
                   : "Изменения только с вашего согласия"}
               </p>
             </div>
@@ -1347,12 +1451,100 @@ function App() {
               </button>
             </div>
             {providerTab === "ollama" ? (
-              model.provider === "ollama" ? (
-                <>
+              <>
+                <p>
+                  Установите и запустите{" "}
+                  <a
+                    href="https://ollama.com/download"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Ollama <ArrowUpRight size={12} />
+                  </a>
+                  . Скачайте модель ниже или выберите уже установленную.
+                </p>
+                <p className="muted">
+                  Нет квоты на запросы. Интернет нужен только для скачивания.
+                  Скорость и размер модели зависят от вашего компьютера.
+                </p>
+                {model.provider === "ollama" && (
                   <p>
-                    Подключена локальная модель: <strong>{model.model}</strong>.
+                    Активная модель: <strong>{model.model}</strong>.
                   </p>
-                  <div className="dialog-actions">
+                )}
+                <div
+                  className="model-catalog"
+                  aria-label="Каталог локальных моделей"
+                >
+                  {modelCatalog.map(({ id, label, size, note }) => (
+                    <div className="catalog-row" key={id}>
+                      <div>
+                        <strong>{label}</strong>
+                        <small>
+                          {id} · {size} · {note}
+                        </small>
+                      </div>
+                      <button
+                        className="secondary-button"
+                        aria-label={`Скачать ${id}`}
+                        disabled={
+                          connecting ||
+                          ollamaModels?.includes(id) ||
+                          model.model === id
+                        }
+                        onClick={() => pullModel(id)}
+                      >
+                        {ollamaModels?.includes(id) || model.model === id
+                          ? "Установлена"
+                          : downloadState?.id === id
+                            ? "Загрузка…"
+                            : "Скачать"}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                {downloadState && (
+                  <div className="download-progress">
+                    <label htmlFor="model-progress">
+                      {downloadState.percent === null
+                        ? "Подготовка или проверка модели…"
+                        : `Загрузка текущего блока: ${downloadState.percent}%`}
+                    </label>
+                    <progress
+                      id="model-progress"
+                      max="100"
+                      value={downloadState.percent ?? undefined}
+                    />
+                    <button
+                      className="secondary-button"
+                      onClick={() => downloadAbort.current?.abort()}
+                    >
+                      Отменить загрузку
+                    </button>
+                  </div>
+                )}
+                {ollamaModels?.length === 0 && (
+                  <p role="status">Локальных моделей пока нет.</p>
+                )}
+                {ollamaModels?.length > 0 && (
+                  <>
+                    <label htmlFor="ollama-model">Установленная модель</label>
+                    <select
+                      id="ollama-model"
+                      disabled={connecting}
+                      value={ollamaChoice}
+                      onChange={(e) => setOllamaChoice(e.target.value)}
+                    >
+                      {ollamaModels.map((name) => (
+                        <option key={name} value={name}>
+                          {name}
+                        </option>
+                      ))}
+                    </select>
+                  </>
+                )}
+                <div className="dialog-actions">
+                  {model.provider === "ollama" && (
                     <button
                       className="secondary-button"
                       disabled={connecting}
@@ -1360,77 +1552,31 @@ function App() {
                     >
                       Отключить
                     </button>
-                    <button
-                      className="primary-button"
-                      disabled={connecting}
-                      onClick={() => setModal(null)}
-                    >
-                      Готово
-                    </button>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <p>
-                    Установите и запустите{" "}
-                    <a
-                      href="https://ollama.com/download"
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      Ollama <ArrowUpRight size={12} />
-                    </a>
-                    . В PowerShell скачайте модель для кода:
-                  </p>
-                  <p className="install-command">
-                    <code>ollama pull qwen2.5-coder:3b</code>
-                  </p>
-                  <p className="muted">
-                    После загрузки модели ключ и интернет не нужны. Запросы и
-                    прикреплённые файлы обрабатываются на этом компьютере.
-                  </p>
-                  {ollamaModels?.length === 0 && (
-                    <p role="status">
-                      Локальных моделей пока нет. Скачайте модель и нажмите
-                      «Найти модели» снова.
-                    </p>
                   )}
-                  {ollamaModels?.length > 0 && (
-                    <>
-                      <label htmlFor="ollama-model">Установленная модель</label>
-                      <select
-                        id="ollama-model"
-                        disabled={connecting}
-                        value={ollamaChoice}
-                        onChange={(e) => setOllamaChoice(e.target.value)}
-                      >
-                        {ollamaModels.map((name) => (
-                          <option key={name} value={name}>
-                            {name}
-                          </option>
-                        ))}
-                      </select>
-                    </>
-                  )}
-                  <div className="dialog-actions">
-                    <button
-                      className="secondary-button"
-                      disabled={connecting}
-                      onClick={() => ollamaAction("list")}
-                    >
-                      Найти модели
-                    </button>
-                    <button
-                      className="primary-button"
-                      disabled={connecting || !ollamaChoice}
-                      onClick={() => ollamaAction("connect")}
-                    >
-                      Подключить Ollama
-                    </button>
-                  </div>
-                  {connecting && <p role="status">Проверяем Ollama…</p>}
-                </>
-              )
+                  <button
+                    className="secondary-button"
+                    disabled={connecting}
+                    onClick={() => ollamaAction("list")}
+                  >
+                    Найти модели
+                  </button>
+                  <button
+                    className="primary-button"
+                    disabled={
+                      connecting ||
+                      !ollamaChoice ||
+                      (model.provider === "ollama" &&
+                        model.model === ollamaChoice)
+                    }
+                    onClick={() => ollamaAction("connect")}
+                  >
+                    Подключить Ollama
+                  </button>
+                </div>
+                {connecting && !downloadState && (
+                  <p role="status">Проверяем Ollama…</p>
+                )}
+              </>
             ) : model.provider === "arena" ? (
               <>
                 <p>
@@ -1503,7 +1649,122 @@ function App() {
           </section>
         </div>
       )}
-      {modal && modal !== "arena" && (
+      {(modal === "commands" || modal === "context") && (
+        <div className="overlay" onClick={() => setModal(null)}>
+          <section
+            className="dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="action-title"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="dialog-head">
+              <span className="agent-symbol">
+                {modal === "context" ? (
+                  <FileText size={18} />
+                ) : (
+                  <SquareTerminal size={18} />
+                )}
+              </span>
+              <h2 id="action-title">
+                {modal === "context" ? "Файлы контекста" : "Команды агента"}
+              </h2>
+              <IconButton label="Закрыть" onClick={() => setModal(null)}>
+                <X size={18} />
+              </IconButton>
+            </div>
+            {modal === "context" ? (
+              <>
+                <p>
+                  Выберите до {maxExtraFiles} дополнительных файлов. Они будут
+                  передаваться выбранной модели вместе с задачей.
+                </p>
+                <label htmlFor="context-query">Поиск файлов</label>
+                <input
+                  id="context-query"
+                  autoFocus
+                  value={contextQuery}
+                  onChange={(e) => setContextQuery(e.target.value)}
+                  placeholder="Например, server.ts"
+                />
+                <div className="context-list">
+                  {paths
+                    .filter(
+                      (p) =>
+                        shareable(p) &&
+                        p
+                          .toLowerCase()
+                          .includes(contextQuery.trim().toLowerCase()),
+                    )
+                    .sort()
+                    .map((p) => (
+                      <label key={p}>
+                        <input
+                          type="checkbox"
+                          checked={extraFiles.includes(p)}
+                          disabled={
+                            !extraFiles.includes(p) &&
+                            extraFiles.length >= maxExtraFiles
+                          }
+                          onChange={(e) =>
+                            setExtraFiles((list) =>
+                              e.target.checked
+                                ? [...list, p]
+                                : list.filter((item) => item !== p),
+                            )
+                          }
+                        />
+                        <FileIcon path={p} />
+                        <span>{p}</span>
+                      </label>
+                    ))}
+                </div>
+                <div className="dialog-actions">
+                  <button
+                    className="secondary-button"
+                    onClick={() => setExtraFiles([])}
+                    disabled={!extraFiles.length}
+                  >
+                    Очистить
+                  </button>
+                  <button
+                    className="primary-button"
+                    onClick={() => setModal(null)}
+                  >
+                    Готово · {extraFiles.length}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p>Введите / в поле чата, чтобы увидеть список команд.</p>
+                {!model.desktop && (
+                  <p className="muted">
+                    Менеджер локальных моделей доступен в версии .exe.
+                  </p>
+                )}
+                {commands
+                  .filter(([command]) => command !== "/help")
+                  .map(([command, description]) => (
+                    <button
+                      className="command-item"
+                      disabled={command === "/model" && !model.desktop}
+                      key={command}
+                      onClick={() => {
+                        setModal(null);
+                        runCommand(command);
+                      }}
+                    >
+                      <code>{command}</code>
+                      <span>{description}</span>
+                    </button>
+                  ))}
+              </>
+            )}
+          </section>
+        </div>
+      )}
+      {modal && !["arena", "commands", "context"].includes(modal) && (
         <div className="overlay" onClick={() => setModal(null)}>
           <section
             className="dialog"
