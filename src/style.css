@@ -1399,3 +1399,54 @@ svg {
 .chat-note {
   min-width: 0;
 }
+.bridge-dialog {
+  width: min(100%, 590px);
+}
+.bridge-dialog textarea {
+  width: 100%;
+  display: block;
+  padding: 9px;
+  min-height: 62px;
+  border: 1px solid #3a475b;
+  border-radius: 6px;
+  background: #10151e;
+  color: #d7e1f1;
+  resize: vertical;
+  line-height: 1.5;
+}
+.bridge-dialog textarea[readonly] {
+  font: 11px/1.5 var(--mono);
+  color: #abbbd0;
+}
+.bridge-dialog .bridge-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 10px 0 0;
+}
+.bridge-check input {
+  width: auto;
+  accent-color: var(--mint);
+}
+.bridge-dialog .bridge-files {
+  overflow-wrap: anywhere;
+  margin-top: 5px;
+  color: #8fa7bd;
+}
+.bridge-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+.bridge-dialog .bridge-actions a {
+  text-decoration: none;
+}
+.bridge-reply {
+  margin-top: 15px;
+}
+@media (max-width: 620px) {
+  .tab-bridge-button span {
+    display: none;
+  }
+}

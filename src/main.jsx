@@ -42,9 +42,15 @@ import {
   diffLines,
 } from "./project.js";
 import { jsonLines, modelCatalog } from "./local-models.js";
+import {
+  importTabReply,
+  prepareTabRequest,
+  tabReplyLimit,
+} from "./arena-tab.js";
 import "./style.css";
 
 const commands = [
+  ["/arena", "Передать задачу в открытую вкладку Arena.ai"],
   ["/model", "Выбрать или скачать модель"],
   ["/files", "Прикрепить файлы проекта"],
   ["/new", "Начать новый чат"],
@@ -392,6 +398,11 @@ function App() {
     [downloadState, setDownloadState] = useState(null),
     [extraFiles, setExtraFiles] = useState([]),
     [contextQuery, setContextQuery] = useState("");
+  const [tabTask, setTabTask] = useState(""),
+    [tabAttach, setTabAttach] = useState(true),
+    [tabDraft, setTabDraft] = useState(null),
+    [tabReply, setTabReply] = useState(""),
+    [copyStatus, setCopyStatus] = useState("");
   const [review, setReview] = useState(null),
     [error, setError] = useState(""),
     [cursor, setCursor] = useState([1, 1]),
@@ -410,7 +421,8 @@ function App() {
     end = useRef(null),
     writeLock = useRef(false),
     projectVersion = useRef(0),
-    downloadAbort = useRef(null);
+    downloadAbort = useRef(null),
+    tabRequestArea = useRef(null);
   const content = owns(files, active) ? files[active] : "",
     lines = content.split("\n");
   const diff = useMemo(
@@ -485,6 +497,10 @@ function App() {
     setModal(null);
     setThread([]);
     setExtraFiles([]);
+    setTabDraft(null);
+    setTabTask("");
+    setTabReply("");
+    setCopyStatus("");
     setReview(null);
     log(`Открыта папка ${name}. Файлов: ${paths.length}.`);
   }
@@ -527,6 +543,14 @@ function App() {
     }
   }
   function showModal(type) {
+    if (
+      type === "arena-tab" &&
+      !tabDraft &&
+      !tabTask &&
+      message.trim() &&
+      !message.trim().startsWith("/")
+    )
+      setTabTask(message);
     if (type === "context") setContextQuery("");
     if (type === "arena") {
       setProviderTab(
@@ -779,6 +803,7 @@ function App() {
   }
   function runCommand(command) {
     setMessage("");
+    if (command === "/arena") showModal("arena-tab");
     if (command === "/model") showModal(model.desktop ? "arena" : "commands");
     if (command === "/files") showModal("context");
     if (command === "/help") showModal("commands");
@@ -787,6 +812,56 @@ function App() {
   const contextPaths = [
     ...new Set([...(attach ? [active] : []), ...extraFiles]),
   ].filter((p) => owns(files, p) && shareable(p));
+  function prepareArenaTab(event) {
+    event.preventDefault();
+    if (!tabTask.trim()) return;
+    setTabDraft(
+      prepareTabRequest({
+        id: crypto.randomUUID(),
+        task: tabTask.trim(),
+        files,
+        paths: tabAttach ? contextPaths : [],
+      }),
+    );
+    setTabReply("");
+    setCopyStatus("");
+    setError("");
+  }
+  async function copyArenaTab() {
+    try {
+      await navigator.clipboard.writeText(tabDraft.request);
+      setCopyStatus(
+        "Скопировано. Вставьте запрос в открытой вкладке Arena.ai.",
+      );
+    } catch {
+      tabRequestArea.current?.focus();
+      tabRequestArea.current?.select();
+      setCopyStatus("Запрос выделен. Нажмите Ctrl+C, чтобы скопировать.");
+    }
+  }
+  function reviewArenaTab(event) {
+    event.preventDefault();
+    setError("");
+    try {
+      const result = importTabReply(tabReply, tabDraft, files);
+      setThread((t) => [
+        ...t,
+        { role: "user", message: tabDraft.task },
+        { ...result, role: "assistant", external: true },
+      ]);
+      setChat(true);
+      setModal(null);
+      setTabDraft(null);
+      setTabTask("");
+      setTabReply("");
+      if (result.changes.length) {
+        setDiffPage(0);
+        setReview(result.changes[0]);
+      }
+    } catch (e) {
+      setError(e.message);
+    }
+  }
   async function send(value = message) {
     const prompt = value.trim();
     if (!prompt || busy) return;
@@ -930,6 +1005,16 @@ function App() {
           <span className="workspace-label">Рабочая среда</span>
         </div>
         <div className="top-actions">
+          <button
+            className="open-button arena-connect tab-bridge-button"
+            type="button"
+            onClick={() => showModal("arena-tab")}
+            aria-label="Открытая вкладка Arena.ai"
+            title="Передать задачу во вкладку Arena.ai (/arena)"
+            disabled={busy}
+          >
+            <ArrowUpRight size={15} /> <span>Вкладка Arena</span>
+          </button>
           {model.desktop && (
             <button
               className="open-button arena-connect"
@@ -1305,7 +1390,10 @@ function App() {
                     <div className={"message " + item.role} key={i}>
                       {item.role === "assistant" && (
                         <div className="message-label">
-                          <Sparkles size={14} /> Агент Arena
+                          <Sparkles size={14} />{" "}
+                          {item.external
+                            ? "Ответ из вкладки Arena.ai"
+                            : "Агент Arena"}
                         </div>
                       )}
                       <div className="message-text">{item.message}</div>
@@ -1465,6 +1553,142 @@ function App() {
           </span>
         </div>
       </footer>
+      {modal === "arena-tab" && (
+        <div className="overlay" onClick={() => setModal(null)}>
+          <section
+            className="dialog bridge-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="bridge-title"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="dialog-head">
+              <span className="agent-symbol">
+                <ArrowUpRight size={19} />
+              </span>
+              <h2 id="bridge-title">Открытая вкладка Arena.ai</h2>
+              <IconButton label="Закрыть" onClick={() => setModal(null)}>
+                <X size={18} />
+              </IconButton>
+            </div>
+            <p>
+              Работает с вашим открытым чатом без ключа и без локальной модели.
+              Вкладки изолированы: вы сами переносите запрос и ответ, Studio не
+              читает ваш аккаунт.
+            </p>
+            {!tabDraft ? (
+              <form onSubmit={prepareArenaTab}>
+                <label htmlFor="bridge-task">1. Задача для Arena.ai</label>
+                <textarea
+                  id="bridge-task"
+                  autoFocus
+                  rows={3}
+                  value={tabTask}
+                  maxLength={8000}
+                  required
+                  placeholder="Например: добавь обработку ошибок…"
+                  onChange={(e) => setTabTask(e.target.value)}
+                />
+                <label className="bridge-check">
+                  <input
+                    type="checkbox"
+                    checked={tabAttach}
+                    onChange={(e) => setTabAttach(e.target.checked)}
+                  />{" "}
+                  Включить выбранные файлы ({contextPaths.length})
+                </label>
+                {tabAttach && contextPaths.length > 0 && (
+                  <p className="bridge-files">{contextPaths.join(" · ")}</p>
+                )}
+                <div className="dialog-actions">
+                  <button
+                    className="primary-button"
+                    type="submit"
+                    disabled={!tabTask.trim()}
+                  >
+                    Подготовить запрос
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <>
+                <label htmlFor="bridge-request">
+                  1. Запрос для открытого чата Arena.ai
+                </label>
+                <textarea
+                  id="bridge-request"
+                  ref={tabRequestArea}
+                  rows={4}
+                  readOnly
+                  value={tabDraft.request}
+                  spellCheck={false}
+                />
+                <div className="bridge-actions">
+                  <button className="primary-button" onClick={copyArenaTab}>
+                    Скопировать запрос
+                  </button>
+                  <a
+                    className="secondary-button"
+                    href="https://arena.ai/"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Открыть Arena.ai <ArrowUpRight size={13} />
+                  </a>
+                  <button
+                    className="secondary-button"
+                    onClick={() => {
+                      setTabDraft(null);
+                      setTabReply("");
+                      setCopyStatus("");
+                      setError("");
+                    }}
+                  >
+                    Изменить задачу
+                  </button>
+                </div>
+                <p className="muted" role="status">
+                  {copyStatus ||
+                    "Перейдите в уже открытую вкладку Arena.ai и вставьте запрос. Если вкладки нет, откройте её по кнопке выше."}
+                </p>
+                {tabDraft.attached.some((file) => file.truncated) && (
+                  <p className="muted">
+                    Файлы длиннее 12 000 символов приложены частично и не могут
+                    быть изменены этим запросом.
+                  </p>
+                )}
+                <form className="bridge-reply" onSubmit={reviewArenaTab}>
+                  <label htmlFor="bridge-reply">2. Вставьте JSON-ответ</label>
+                  <textarea
+                    id="bridge-reply"
+                    rows={4}
+                    value={tabReply}
+                    maxLength={tabReplyLimit}
+                    placeholder="Скопируйте один JSON-блок целиком"
+                    onChange={(e) => setTabReply(e.target.value)}
+                    spellCheck={false}
+                    required
+                  />
+                  <div className="dialog-actions">
+                    <button
+                      className="primary-button"
+                      type="submit"
+                      disabled={!tabReply.trim()}
+                    >
+                      Проверить ответ
+                    </button>
+                  </div>
+                </form>
+              </>
+            )}
+            {error && (
+              <p className="dialog-error" role="alert">
+                {error}
+              </p>
+            )}
+          </section>
+        </div>
+      )}
       {modal === "arena" && (
         <div className="overlay" onClick={() => !connecting && setModal(null)}>
           <section
@@ -1937,90 +2161,91 @@ function App() {
           </section>
         </div>
       )}
-      {modal && !["arena", "commands", "context"].includes(modal) && (
-        <div className="overlay" onClick={() => setModal(null)}>
-          <section
-            className="dialog"
-            role="dialog"
-            aria-modal="true"
-            aria-label={modal === "folder" ? "Открыть папку" : "Новый файл"}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="dialog-head">
-              <span className="agent-symbol">
-                {modal === "folder" ? (
-                  <FolderOpen size={19} />
-                ) : (
-                  <FilePlus2 size={19} />
-                )}
-              </span>
-              <h2>{modal === "folder" ? "Открыть папку" : "Новый файл"}</h2>
-              <IconButton label="Закрыть" onClick={() => setModal(null)}>
-                <X size={18} />
-              </IconButton>
-            </div>
-            {modal === "folder" ? (
-              <>
-                <p>
-                  Выберите папку проекта. Arena Studio не получит доступ к
-                  файлам за её пределами.
-                </p>
-                <div className="folder-options">
-                  <button className="primary-button" onClick={pickFolder}>
-                    <FolderOpen size={16} /> Выбрать папку с записью
-                  </button>
-                  <button
-                    className="secondary-button"
-                    onClick={() => importInput.current.click()}
-                  >
-                    <FolderPlus size={16} /> Импортировать копию
-                  </button>
-                </div>
-                <p className="muted">
-                  Импорт не меняет оригиналы. Изменённые файлы можно скачать по
-                  одному.
-                </p>
-                {model.mode === "ai" && (
-                  <p className="muted">
-                    {model.provider === "ollama"
-                      ? "Задачи и прикреплённые файлы получает локальная Ollama."
-                      : "Отправленные задачи и прикреплённые файлы передаются поставщику модели."}
+      {modal &&
+        !["arena", "arena-tab", "commands", "context"].includes(modal) && (
+          <div className="overlay" onClick={() => setModal(null)}>
+            <section
+              className="dialog"
+              role="dialog"
+              aria-modal="true"
+              aria-label={modal === "folder" ? "Открыть папку" : "Новый файл"}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="dialog-head">
+                <span className="agent-symbol">
+                  {modal === "folder" ? (
+                    <FolderOpen size={19} />
+                  ) : (
+                    <FilePlus2 size={19} />
+                  )}
+                </span>
+                <h2>{modal === "folder" ? "Открыть папку" : "Новый файл"}</h2>
+                <IconButton label="Закрыть" onClick={() => setModal(null)}>
+                  <X size={18} />
+                </IconButton>
+              </div>
+              {modal === "folder" ? (
+                <>
+                  <p>
+                    Выберите папку проекта. Arena Studio не получит доступ к
+                    файлам за её пределами.
                   </p>
-                )}
-              </>
-            ) : (
-              <form onSubmit={createFile}>
-                <p>Укажите путь относительно открытой рабочей папки.</p>
-                <label htmlFor="new-path">Путь файла</label>
-                <input
-                  id="new-path"
-                  autoFocus
-                  placeholder="src/utils.ts"
-                  value={newPath}
-                  onChange={(e) => setNewPath(e.target.value)}
-                />
-                <div className="dialog-actions">
-                  <button
-                    type="button"
-                    className="secondary-button"
-                    onClick={() => setModal(null)}
-                  >
-                    Отмена
-                  </button>
-                  <button className="primary-button" type="submit">
-                    <Plus size={16} /> Создать
-                  </button>
-                </div>
-              </form>
-            )}
-            {error && (
-              <p className="dialog-error" role="alert">
-                {error}
-              </p>
-            )}
-          </section>
-        </div>
-      )}
+                  <div className="folder-options">
+                    <button className="primary-button" onClick={pickFolder}>
+                      <FolderOpen size={16} /> Выбрать папку с записью
+                    </button>
+                    <button
+                      className="secondary-button"
+                      onClick={() => importInput.current.click()}
+                    >
+                      <FolderPlus size={16} /> Импортировать копию
+                    </button>
+                  </div>
+                  <p className="muted">
+                    Импорт не меняет оригиналы. Изменённые файлы можно скачать
+                    по одному.
+                  </p>
+                  {model.mode === "ai" && (
+                    <p className="muted">
+                      {model.provider === "ollama"
+                        ? "Задачи и прикреплённые файлы получает локальная Ollama."
+                        : "Отправленные задачи и прикреплённые файлы передаются поставщику модели."}
+                    </p>
+                  )}
+                </>
+              ) : (
+                <form onSubmit={createFile}>
+                  <p>Укажите путь относительно открытой рабочей папки.</p>
+                  <label htmlFor="new-path">Путь файла</label>
+                  <input
+                    id="new-path"
+                    autoFocus
+                    placeholder="src/utils.ts"
+                    value={newPath}
+                    onChange={(e) => setNewPath(e.target.value)}
+                  />
+                  <div className="dialog-actions">
+                    <button
+                      type="button"
+                      className="secondary-button"
+                      onClick={() => setModal(null)}
+                    >
+                      Отмена
+                    </button>
+                    <button className="primary-button" type="submit">
+                      <Plus size={16} /> Создать
+                    </button>
+                  </div>
+                </form>
+              )}
+              {error && (
+                <p className="dialog-error" role="alert">
+                  {error}
+                </p>
+              )}
+            </section>
+          </div>
+        )}
       <input
         hidden
         type="file"

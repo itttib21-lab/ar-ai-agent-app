@@ -33,6 +33,8 @@ jobs:
           cat > "$RUNNER_TEMP/arena-release.md" <<NOTES
           Переносимая версия для Windows 10/11 x64. Node.js не нужен. Запустите .exe и оставьте консольное окно открытым на время работы.
 
+          Кнопка **Вкладка Arena** готовит запрос для уже открытого чата Arena.ai и позволяет проверить вставленный JSON-ответ. API-ключ и локальная модель не нужны; обмен выполняется вручную.
+
           Для вычислений не на вашем ПК откройте **Модель → Ollama · на сервере** и укажите HTTPS-адрес уже настроенного сервера. Готовый сервер в сборку не входит.
 
           Без ключа: установите [Ollama](https://ollama.com/download), затем откройте **Модель → Ollama · на ПК** и скачайте модель из каталога. Локальные запросы не расходуют облачную квоту.
@@ -43,4 +45,4 @@ jobs:
 
           SHA-256: $sha
           NOTES
-          gh release create v1.1.0-preview.4 "$asset" --target "$GITHUB_SHA" --prerelease --title 'Arena Studio — Windows Preview' --notes-file "$RUNNER_TEMP/arena-release.md"
+          gh release create v1.1.0-preview.5 "$asset" --target "$GITHUB_SHA" --prerelease --title 'Arena Studio — Windows Preview' --notes-file "$RUNNER_TEMP/arena-release.md"
