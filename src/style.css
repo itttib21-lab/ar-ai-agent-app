@@ -1388,3 +1388,14 @@ svg {
 .context-list span {
   overflow-wrap: anywhere;
 }
+#remote-origin,
+#remote-token {
+  margin-bottom: 10px;
+}
+.active-remote,
+.chat-note {
+  overflow-wrap: anywhere;
+}
+.chat-note {
+  min-width: 0;
+}

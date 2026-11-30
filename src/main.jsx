@@ -382,7 +382,11 @@ function App() {
     [model, setModel] = useState({ mode: "demo", model: "Демо-режим" }),
     [attach, setAttach] = useState(true),
     [connecting, setConnecting] = useState(false),
-    [providerTab, setProviderTab] = useState("ollama"),
+    [providerTab, setProviderTab] = useState("ollama_remote"),
+    [remoteOrigin, setRemoteOrigin] = useState(""),
+    [remoteToken, setRemoteToken] = useState(""),
+    [remoteOptions, setRemoteOptions] = useState(null),
+    [remoteChoice, setRemoteChoice] = useState(""),
     [ollamaModels, setOllamaModels] = useState(null),
     [ollamaChoice, setOllamaChoice] = useState(""),
     [downloadState, setDownloadState] = useState(null),
@@ -525,7 +529,15 @@ function App() {
   function showModal(type) {
     if (type === "context") setContextQuery("");
     if (type === "arena") {
-      setProviderTab(model.provider === "arena" ? "arena" : "ollama");
+      setProviderTab(
+        ["arena", "ollama"].includes(model.provider)
+          ? model.provider
+          : "ollama_remote",
+      );
+      setRemoteOrigin(model.remoteOrigin || "");
+      setRemoteToken("");
+      setRemoteOptions(null);
+      setRemoteChoice("");
       setOllamaModels(null);
       setOllamaChoice("");
       setDownloadState(null);
@@ -627,6 +639,54 @@ function App() {
       log(disconnect ? "Arena.ai отключена." : "Arena API подключён.");
     } catch (e) {
       setError(e.message || "Не удалось подключиться к Arena.ai.");
+    } finally {
+      setConnecting(false);
+    }
+  }
+  async function remoteAction(action) {
+    setConnecting(true);
+    setError("");
+    if (action === "list") {
+      setRemoteOptions(null);
+      setRemoteChoice("");
+    }
+    try {
+      const response = await fetch("/api/ollama/remote", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          action === "disconnect"
+            ? { action }
+            : {
+                action,
+                origin: remoteOrigin,
+                token: remoteToken,
+                model: remoteChoice,
+              },
+        ),
+      });
+      const result = await response.json();
+      if (!response.ok)
+        throw Error(result.error || "Не удалось подключиться к серверу.");
+      if (action === "list") {
+        setRemoteOptions(result.models);
+        setRemoteChoice(
+          result.models.includes(model.model)
+            ? model.model
+            : result.models[0] || "",
+        );
+      } else {
+        setModel(result);
+        setRemoteToken("");
+        setModal(null);
+        log(
+          action === "disconnect"
+            ? "Серверная модель отключена."
+            : `Серверная модель: ${result.model} · ${result.remoteOrigin}`,
+        );
+      }
+    } catch (e) {
+      setError(e.message || "Не удалось подключиться к серверу.");
     } finally {
       setConnecting(false);
     }
@@ -752,6 +812,7 @@ function App() {
             prompt,
             provider: model.provider,
             model: model.model,
+            connection: model.connection,
             files: context,
             active: contextPaths.includes(active) ? active : undefined,
           }),
@@ -1192,9 +1253,11 @@ function App() {
                     ? "Arena.ai · API"
                     : model.provider === "ollama"
                       ? "Ollama · локально"
-                      : model.mode === "demo"
-                        ? "Демо-режим"
-                        : "ИИ подключён"}
+                      : model.provider === "ollama_remote"
+                        ? "Ollama · на сервере"
+                        : model.mode === "demo"
+                          ? "Демо-режим"
+                          : "ИИ подключён"}
                 </span>
               </div>
               <IconButton
@@ -1365,7 +1428,9 @@ function App() {
                 {model.mode === "ai" && contextPaths.length > 0
                   ? model.provider === "ollama"
                     ? "Файлы обрабатываются на этом компьютере"
-                    : "Прикреплённые файлы передаются модели"
+                    : model.provider === "ollama_remote"
+                      ? `Файлы отправляются: ${model.remoteOrigin}`
+                      : "Прикреплённые файлы передаются модели"
                   : "Изменения только с вашего согласия"}
               </p>
             </div>
@@ -1429,6 +1494,17 @@ function App() {
             >
               <button
                 className="secondary-button"
+                aria-pressed={providerTab === "ollama_remote"}
+                disabled={connecting}
+                onClick={() => {
+                  setProviderTab("ollama_remote");
+                  setError("");
+                }}
+              >
+                Ollama · на сервере
+              </button>
+              <button
+                className="secondary-button"
                 aria-pressed={providerTab === "ollama"}
                 disabled={connecting}
                 onClick={() => {
@@ -1436,7 +1512,7 @@ function App() {
                   setError("");
                 }}
               >
-                Ollama · без ключа
+                Ollama · на ПК
               </button>
               <button
                 className="secondary-button"
@@ -1450,7 +1526,104 @@ function App() {
                 Arena.ai · с ключом
               </button>
             </div>
-            {providerTab === "ollama" ? (
+            {providerTab === "ollama_remote" ? (
+              <>
+                <p>
+                  Укажите адрес уже настроенного сервера Ollama. Модель
+                  запускается на сервере, устанавливать Ollama на ваш ПК не
+                  нужно.
+                </p>
+                {model.provider === "ollama_remote" && (
+                  <p className="active-remote">
+                    Сейчас: <strong>{model.model}</strong> ·{" "}
+                    {model.remoteOrigin}
+                  </p>
+                )}
+                <label htmlFor="remote-origin">HTTPS-адрес сервера</label>
+                <input
+                  id="remote-origin"
+                  type="url"
+                  placeholder="https://models.example.com"
+                  maxLength={2048}
+                  value={remoteOrigin}
+                  disabled={connecting}
+                  onChange={(e) => {
+                    setRemoteOrigin(e.target.value);
+                    setRemoteOptions(null);
+                    setRemoteChoice("");
+                  }}
+                />
+                <label htmlFor="remote-token">
+                  Токен доступа (если настроен)
+                </label>
+                <input
+                  id="remote-token"
+                  type="password"
+                  autoComplete="off"
+                  maxLength={512}
+                  value={remoteToken}
+                  disabled={connecting}
+                  onChange={(e) => {
+                    setRemoteToken(e.target.value);
+                    setRemoteOptions(null);
+                    setRemoteChoice("");
+                  }}
+                />
+                <p className="muted">
+                  Подключайтесь только к доверенному серверу: туда будут
+                  отправляться запросы и прикреплённые файлы.
+                </p>
+                {remoteOptions?.length === 0 && (
+                  <p role="status">
+                    На сервере нет доступных моделей. Попросите администратора
+                    установить модель.
+                  </p>
+                )}
+                {remoteOptions?.length > 0 && (
+                  <>
+                    <label htmlFor="remote-model">Модель на сервере</label>
+                    <select
+                      id="remote-model"
+                      value={remoteChoice}
+                      disabled={connecting}
+                      onChange={(e) => setRemoteChoice(e.target.value)}
+                    >
+                      {remoteOptions.map((name) => (
+                        <option key={name} value={name}>
+                          {name}
+                        </option>
+                      ))}
+                    </select>
+                  </>
+                )}
+                <div className="dialog-actions">
+                  {model.provider === "ollama_remote" && (
+                    <button
+                      className="secondary-button"
+                      disabled={connecting}
+                      onClick={() => remoteAction("disconnect")}
+                    >
+                      Отключить
+                    </button>
+                  )}
+                  <button
+                    className="secondary-button"
+                    disabled={connecting || !remoteOrigin.trim()}
+                    onClick={() => remoteAction("list")}
+                  >
+                    Найти модели на сервере
+                  </button>
+                  <button
+                    className="primary-button"
+                    disabled={connecting || !remoteChoice}
+                    onClick={() => remoteAction("connect")}
+                  >
+                    Подключить сервер
+                  </button>
+                </div>
+                {connecting && <p role="status">Проверяем сервер…</p>}
+              </>
+            ) : providerTab === "ollama" ? (
               <>
                 <p>
                   Установите и запустите{" "}

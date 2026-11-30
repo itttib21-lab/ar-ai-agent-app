@@ -292,3 +292,117 @@ test("missing completion in an Ollama download is not reported as success", asyn
     ["progress", "error"],
   );
 });
+
+test("server mode sends inference to the selected HTTPS origin and never falls back locally", async (t) => {
+  const urls = [];
+  const model = "qwen3.5:4b";
+  const first = "https://models.example.test";
+  const second = "https://other.example.test";
+  const call = await server(t, {
+    desktop: true,
+    env: { ARENA_API_KEY: "cloud-key" },
+    request: async (url, init) => {
+      urls.push(url);
+      assert.equal(init.redirect, "error");
+      assert.equal(
+        init.headers?.Authorization,
+        url.startsWith(first) ? "Bearer access-token" : undefined,
+      );
+      if (url.endsWith("/api/tags"))
+        return Response.json({ models: [{ name: model }] });
+      assert.equal(url, first + "/api/chat");
+      const body = JSON.parse(init.body);
+      assert.equal(body.model, model);
+      assert.equal(body.options, undefined);
+      assert.deepEqual(
+        JSON.parse(body.messages[1].content).files.map((x) => x.path),
+        ["src/index.ts"],
+      );
+      return Response.json({
+        message: { content: '{"message":"Выполнено на сервере","changes":[]}' },
+      });
+    },
+  });
+  for (const origin of [
+    "http://models.example.test",
+    "https://models.example.test/extra",
+    "https://u:p@models.example.test",
+    "https://127.0.0.1",
+  ]) {
+    assert.equal(
+      (await call("/api/ollama/remote", { action: "list", origin })).status,
+      400,
+    );
+  }
+  assert.equal(
+    (
+      await call(
+        "/api/ollama/remote",
+        { action: "list", origin: first },
+        { Origin: "https://other-site.test" },
+      )
+    ).status,
+    403,
+  );
+  assert.equal(urls.length, 0);
+  const response = await call("/api/ollama/remote", {
+    action: "connect",
+    origin: first,
+    model,
+    token: "access-token",
+  }).then((r) => r.json());
+  assert.equal(response.provider, "ollama_remote");
+  assert.equal(response.remoteOrigin, first);
+  assert.ok(response.connection);
+  assert.doesNotMatch(JSON.stringify(response), /access-token/);
+  const input = {
+    prompt: "Explain",
+    provider: "ollama_remote",
+    model,
+    connection: response.connection,
+    files: [
+      { path: "src/index.ts", content: "export {};" },
+      { path: ".env", content: "test secret" },
+    ],
+  };
+  assert.equal(
+    (await call("/api/agent", input).then((r) => r.json())).message,
+    "Выполнено на сервере",
+  );
+  const reconnected = await call("/api/ollama/remote", {
+    action: "connect",
+    origin: second,
+    model,
+  }).then((r) => r.json());
+  assert.notEqual(reconnected.connection, response.connection);
+  assert.equal((await call("/api/agent", input)).status, 409);
+  assert.deepEqual(urls, [
+    first + "/api/tags",
+    first + "/api/chat",
+    second + "/api/tags",
+  ]);
+  assert.equal(
+    (
+      await call("/api/ollama/remote", { action: "disconnect" }).then((r) =>
+        r.json(),
+      )
+    ).provider,
+    null,
+  );
+});
+
+test("web preview cannot be used as a proxy to arbitrary Ollama servers", async (t) => {
+  const call = await server(t, {
+    env: {},
+    request: () => assert.fail("unexpected outbound request"),
+  });
+  assert.equal(
+    (
+      await call("/api/ollama/remote", {
+        action: "list",
+        origin: "https://models.example.test",
+      })
+    ).status,
+    404,
+  );
+});

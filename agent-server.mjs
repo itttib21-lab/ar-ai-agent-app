@@ -1,4 +1,5 @@
 import express from "express";
+import { randomUUID } from "node:crypto";
 import { shareable, textLimit } from "./src/project.js";
 import { jsonLines, modelCatalog } from "./src/local-models.js";
 
@@ -6,13 +7,53 @@ const OLLAMA_ENDPOINT = "http://127.0.0.1:11434";
 const OLLAMA_UNAVAILABLE =
   "Не удалось связаться с Ollama. Запустите Ollama на этом компьютере и попробуйте снова.";
 
-async function installedModels(request) {
-  const response = await request(OLLAMA_ENDPOINT + "/api/tags", {
-    redirect: "error",
-    signal: AbortSignal.timeout(5000),
-  });
+function remoteSettings(body) {
+  const raw = typeof body?.origin === "string" ? body.origin.trim() : "";
+  const token = typeof body?.token === "string" ? body.token.trim() : "";
+  if (
+    raw.length > 2048 ||
+    !/^https:\/\//i.test(raw) ||
+    !/^[!-~]{0,512}$/.test(token)
+  )
+    return null;
+  try {
+    const url = new URL(raw);
+    if (
+      url.protocol !== "https:" ||
+      url.username ||
+      url.password ||
+      url.pathname !== "/" ||
+      url.search ||
+      url.hash ||
+      ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
+    )
+      return null;
+    return { origin: url.origin, token };
+  } catch {
+    return null;
+  }
+}
+
+const remoteUnavailable =
+  "Не удалось подключиться к серверу Ollama. Проверьте HTTPS-адрес, сертификат и доступ к /api/tags.";
+const remoteAuthError =
+  "Сервер Ollama отклонил подключение. Проверьте токен и права доступа.";
+
+async function installedModels(request, remote) {
+  const response = await request(
+    (remote?.origin || OLLAMA_ENDPOINT) + "/api/tags",
+    {
+      ...(remote?.token
+        ? { headers: { Authorization: `Bearer ${remote.token}` } }
+        : {}),
+      redirect: "error",
+      signal: AbortSignal.timeout(5000),
+    },
+  );
   if (!response.ok) {
     await response.body?.cancel();
+    if (remote && [401, 403].includes(response.status))
+      throw Error(remoteAuthError);
     throw Error(OLLAMA_UNAVAILABLE);
   }
   const { models } = await response.json();
@@ -58,21 +99,31 @@ export function createApp({
   const arenaModel = env.ARENA_MODEL || "coding-router-preview";
   const openAIKey = env.OPENAI_API_KEY?.trim();
   let ollamaModel;
+  let remoteModel;
   let activePull = false;
   let openAIEnabled = Boolean(openAIKey);
   const status = () => {
-    const provider = ollamaModel
-      ? "ollama"
-      : arenaKey
-        ? "arena"
-        : openAIEnabled
-          ? "openai"
-          : null;
+    const provider = remoteModel
+      ? "ollama_remote"
+      : ollamaModel
+        ? "ollama"
+        : arenaKey
+          ? "arena"
+          : openAIEnabled
+            ? "openai"
+            : null;
     return {
       desktop,
       mode: provider ? "ai" : "demo",
       provider,
+      ...(remoteModel
+        ? {
+            remoteOrigin: remoteModel.origin,
+            connection: remoteModel.connection,
+          }
+        : {}),
       model:
+        remoteModel?.model ||
         ollamaModel ||
         (arenaKey
           ? arenaModel
@@ -137,6 +188,7 @@ export function createApp({
           return res.status(502).json({ error: arenaError(response.status) });
         arenaKey = candidate;
         ollamaModel = undefined;
+        remoteModel = undefined;
         openAIEnabled = false;
         res.json(status());
       } catch {
@@ -148,6 +200,52 @@ export function createApp({
     });
 
   if (desktop) {
+    app.post("/api/ollama/remote", async (req, res) => {
+      const { action, model } = req.body || {};
+      if (action === "disconnect") {
+        remoteModel = undefined;
+        return res.json(status());
+      }
+      const remote = remoteSettings(req.body);
+      if (!remote || !["list", "connect"].includes(action)) {
+        return res
+          .status(400)
+          .json({
+            error:
+              "Укажите HTTPS-адрес удалённого сервера без пути, например https://models.example.com.",
+          });
+      }
+      if (
+        action === "connect" &&
+        (typeof model !== "string" || !model || model.length > 200)
+      ) {
+        return res.status(400).json({ error: "Выберите модель сервера." });
+      }
+      try {
+        const models = await installedModels(request, remote);
+        if (action === "list") return res.json({ models });
+        if (!models.includes(model))
+          return res
+            .status(400)
+            .json({
+              error: "Выбранная модель не установлена на этом сервере.",
+            });
+        remoteModel = { ...remote, model, connection: randomUUID() };
+        ollamaModel = undefined;
+        arenaKey = undefined;
+        openAIEnabled = false;
+        res.json(status());
+      } catch (error) {
+        res
+          .status(502)
+          .json({
+            error:
+              error.message === remoteAuthError
+                ? remoteAuthError
+                : remoteUnavailable,
+          });
+      }
+    });
     app.post("/api/ollama/models", async (_req, res) => {
       try {
         res.json({ models: await installedModels(request) });
@@ -184,12 +282,10 @@ export function createApp({
         });
         if (!response.ok) {
           await response.body?.cancel();
-          return res
-            .status(502)
-            .json({
-              error:
-                "Ollama не начала загрузку. Проверьте интернет и свободное место.",
-            });
+          return res.status(502).json({
+            error:
+              "Ollama не начала загрузку. Проверьте интернет и свободное место.",
+          });
         }
         res.set("Content-Type", "application/x-ndjson; charset=utf-8");
         res.flushHeaders();
@@ -247,6 +343,7 @@ export function createApp({
           });
         }
         ollamaModel = model;
+        remoteModel = undefined;
         arenaKey = undefined;
         openAIEnabled = false;
         res.json(status());
@@ -259,7 +356,9 @@ export function createApp({
   app.post("/api/agent", async (req, res) => {
     const { provider, model } = status();
     const arena = provider === "arena";
+    const remote = provider === "ollama_remote" ? remoteModel : null;
     const local = provider === "ollama";
+    const ollama = local || Boolean(remote);
     const key = arena ? arenaKey : openAIKey;
     if (!provider) return res.status(503).json({ error: "ИИ не подключён." });
     const {
@@ -268,8 +367,14 @@ export function createApp({
       active,
       provider: expectedProvider,
       model: expectedModel,
+      connection: expectedConnection,
     } = req.body || {};
-    if (desktop && (expectedProvider !== provider || expectedModel !== model)) {
+    if (
+      desktop &&
+      (expectedProvider !== provider ||
+        expectedModel !== model ||
+        (remote && expectedConnection !== remote.connection))
+    ) {
       return res.status(409).json({
         error:
           "Активная модель изменилась. Обновите страницу, проверьте выбранную модель и повторите запрос.",
@@ -290,8 +395,8 @@ export function createApp({
         content: f.content.slice(0, 12000),
         truncated: f.content.length > 12000,
       }));
-    const endpoint = local
-      ? OLLAMA_ENDPOINT + "/api/chat"
+    const endpoint = ollama
+      ? (remote?.origin || OLLAMA_ENDPOINT) + "/api/chat"
       : (arena
           ? ARENA_ENDPOINT
           : (env.OPENAI_BASE_URL || "https://api.openai.com/v1").replace(
@@ -321,27 +426,37 @@ export function createApp({
         redirect: "error",
         headers: {
           "Content-Type": "application/json",
-          ...(local ? {} : { Authorization: `Bearer ${key}` }),
+          ...(ollama
+            ? remote?.token
+              ? { Authorization: `Bearer ${remote.token}` }
+              : {}
+            : { Authorization: `Bearer ${key}` }),
         },
         body: JSON.stringify({
           model,
           messages,
-          ...(local
-            ? { stream: false, format: "json", options: { num_ctx: 8192 } }
+          ...(ollama
+            ? {
+                stream: false,
+                format: "json",
+                ...(local ? { options: { num_ctx: 8192 } } : {}),
+              }
             : arena
               ? {}
               : { response_format: { type: "json_object" } }),
         }),
-        signal: AbortSignal.timeout(local ? 240000 : 95000),
+        signal: AbortSignal.timeout(ollama ? 240000 : 95000),
       });
       if (!response.ok) {
         await response.body?.cancel();
         if (arena)
           return res.status(502).json({ error: arenaError(response.status) });
+        if (remote && [401, 403].includes(response.status))
+          return res.status(502).json({ error: remoteAuthError });
         throw Error("provider response");
       }
       const data = await response.json();
-      const content = local
+      const content = ollama
         ? data.message?.content
         : data.choices?.[0]?.message?.content;
       if (typeof content !== "string") throw Error("empty provider response");
