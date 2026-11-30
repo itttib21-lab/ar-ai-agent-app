@@ -1246,3 +1246,35 @@ svg {
     display: none;
   }
 }
+.provider-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 13px;
+}
+.provider-options button[aria-pressed="true"] {
+  border-color: #4c8674;
+  color: #9cf2d4;
+  background: #203a34;
+}
+.dialog select {
+  width: 100%;
+  border: 1px solid #3a475b;
+  border-radius: 6px;
+  background: #10151e;
+  color: #d7e1f1;
+  padding: 9px;
+  font: 12px var(--mono);
+}
+.dialog select:focus-visible {
+  outline: 2px solid var(--mint);
+  outline-offset: 2px;
+}
+.dialog p.install-command {
+  padding: 8px 10px;
+  border: 1px solid #343f50;
+  border-radius: 6px;
+  background: #10151e;
+  color: #9cf2d4;
+  font: 12px var(--mono);
+}

@@ -86,6 +86,8 @@ test("desktop connects to Arena directly, validates proposed files, and forgets 
   });
   const answer = await call("/api/agent", {
     prompt: "Add file",
+    provider: "arena",
+    model: "coding-router-preview",
     files: [
       { path: "src/index.ts", content: "// code" },
       { path: ".env", content: "PRIVATE" },
@@ -120,4 +122,108 @@ test("Arena access restrictions are surfaced without exposing provider data", as
   assert.match(error, /сторонних приложений/);
   assert.doesNotMatch(error, /private provider/);
   assert.equal((await call("/api/arena", { key: "test-key" })).status, 404);
+});
+
+test("Ollama uses installed local models without credentials or a cloud fallback", async (t) => {
+  const requests = [];
+  const localModel = "qwen2.5-coder:3b";
+  let removed = false;
+  const call = await server(t, {
+    desktop: true,
+    env: { ARENA_API_KEY: "cloud-key", OPENAI_API_KEY: "other-key" },
+    request: async (url, init) => {
+      requests.push(url);
+      assert.equal(init.headers?.Authorization, undefined);
+      assert.equal(init.redirect, "error");
+      if (url.endsWith("/api/tags"))
+        return Response.json({
+          models: [
+            ...(!removed ? [{ name: localModel }] : []),
+            { name: "big-model:cloud" },
+            {
+              name: "alias:latest",
+              remote_host: "https://service.invalid",
+              remote_model: "big-model",
+            },
+          ],
+        });
+      assert.equal(url, "http://127.0.0.1:11434/api/chat");
+      const { model, stream, format, messages } = JSON.parse(init.body);
+      assert.equal(model, localModel);
+      assert.equal(stream, false);
+      assert.equal(format, "json");
+      assert.deepEqual(
+        JSON.parse(messages[1].content).files.map((f) => f.path),
+        ["src/index.ts"],
+      );
+      return Response.json({
+        message: {
+          content: JSON.stringify({
+            message: "Локальная правка",
+            changes: [{ path: "src/new.ts", content: "export {};" }],
+          }),
+        },
+      });
+    },
+  });
+  const prompt = {
+    prompt: "Add a file",
+    provider: "ollama",
+    model: localModel,
+    files: [
+      { path: "src/index.ts", content: "export {};" },
+      { path: ".env", content: "secret" },
+    ],
+  };
+  assert.equal(
+    (await call("/api/ollama/models", {}, { Origin: "https://other.invalid" }))
+      .status,
+    403,
+  );
+  assert.equal((await call("/api/agent", prompt)).status, 409);
+  assert.equal(requests.length, 0);
+  assert.deepEqual(await call("/api/ollama/models", {}).then((r) => r.json()), {
+    models: [localModel],
+  });
+  assert.equal(
+    (await call("/api/ollama", { model: "big-model:cloud" })).status,
+    400,
+  );
+  assert.deepEqual(
+    await call("/api/ollama", { model: localModel }).then((r) => r.json()),
+    { desktop: true, mode: "ai", provider: "ollama", model: localModel },
+  );
+  assert.deepEqual(
+    (await call("/api/agent", prompt).then((r) => r.json())).changes,
+    [{ path: "src/new.ts", content: "export {};" }],
+  );
+  removed = true;
+  assert.equal((await call("/api/agent", prompt)).status, 502);
+  assert.equal(requests.filter((url) => url.endsWith("/api/chat")).length, 1);
+  assert.equal(
+    (await call("/api/ollama", { disconnect: true }).then((r) => r.json()))
+      .provider,
+    null,
+  );
+  assert.equal((await call("/api/agent", prompt)).status, 503);
+});
+
+test("Ollama reports missing local server and is not exposed by the web preview", async (t) => {
+  const disabled = await server(t, {
+    env: {},
+    request: () => {
+      throw Error("unexpected");
+    },
+  });
+  assert.equal((await disabled("/api/ollama/models", {})).status, 404);
+  const desktop = await server(t, {
+    desktop: true,
+    env: {},
+    request: async () => {
+      throw Error("connection refused");
+    },
+  });
+  const response = await desktop("/api/ollama/models", {});
+  assert.equal(response.status, 502);
+  assert.match((await response.json()).error, /Запустите Ollama/);
 });

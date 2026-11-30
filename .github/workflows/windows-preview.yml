@@ -33,10 +33,10 @@ jobs:
           cat > "$RUNNER_TEMP/arena-release.md" <<NOTES
           Переносимая версия для Windows 10/11 x64. Node.js не нужен. Запустите .exe и оставьте консольное окно открытым на время работы.
 
-          В редакторе нажмите **Arena.ai → Подключить** и введите ключ из [портала Arena](https://platform.arena.ai/dashboard/keys). Это подключение к Arena API, а не к веб-сессии Agent Mode.
+          Без ключа: установите [Ollama](https://ollama.com/download), выполните в PowerShell \`ollama pull qwen2.5-coder:3b\` и откройте **Модель → Ollama · без ключа**. Arena API по-прежнему доступен как отдельный вариант с ключом.
 
           Файл не подписан. Запуск локального сервера и загрузка редактора проверены на Windows в GitHub Actions.
 
           SHA-256: $sha
           NOTES
-          gh release create v1.1.0-preview.1 "$asset" --target "$GITHUB_SHA" --prerelease --title 'Arena Studio — Windows Preview' --notes-file "$RUNNER_TEMP/arena-release.md"
+          gh release create v1.1.0-preview.2 "$asset" --target "$GITHUB_SHA" --prerelease --title 'Arena Studio — Windows Preview' --notes-file "$RUNNER_TEMP/arena-release.md"

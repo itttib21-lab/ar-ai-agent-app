@@ -372,7 +372,10 @@ function App() {
     [writing, setWriting] = useState(false),
     [model, setModel] = useState({ mode: "demo", model: "Демо-режим" }),
     [attach, setAttach] = useState(true),
-    [connecting, setConnecting] = useState(false);
+    [connecting, setConnecting] = useState(false),
+    [providerTab, setProviderTab] = useState("ollama"),
+    [ollamaModels, setOllamaModels] = useState(null),
+    [ollamaChoice, setOllamaChoice] = useState("");
   const [review, setReview] = useState(null),
     [error, setError] = useState(""),
     [cursor, setCursor] = useState([1, 1]),
@@ -506,6 +509,11 @@ function App() {
     }
   }
   function showModal(type) {
+    if (type === "arena") {
+      setProviderTab(model.provider === "arena" ? "arena" : "ollama");
+      setOllamaModels(null);
+      setOllamaChoice("");
+    }
     setError("");
     setNewPath("");
     setModal(type);
@@ -606,6 +614,49 @@ function App() {
       setConnecting(false);
     }
   }
+  async function ollamaAction(action) {
+    setConnecting(true);
+    setError("");
+    if (action === "list") {
+      setOllamaModels(null);
+      setOllamaChoice("");
+    }
+    try {
+      const response = await fetch(
+        action === "list" ? "/api/ollama/models" : "/api/ollama",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(
+            action === "list"
+              ? {}
+              : action === "disconnect"
+                ? { disconnect: true }
+                : { model: ollamaChoice },
+          ),
+        },
+      );
+      const result = await response.json();
+      if (!response.ok)
+        throw Error(result.error || "Ошибка подключения к Ollama.");
+      if (action === "list") {
+        setOllamaModels(result.models);
+        setOllamaChoice(result.models[0] || "");
+      } else {
+        setModel(result);
+        setModal(null);
+        log(
+          action === "disconnect"
+            ? "Ollama отключена."
+            : `Подключена локальная модель: ${result.model}`,
+        );
+      }
+    } catch (e) {
+      setError(e.message || "Ошибка подключения к Ollama.");
+    } finally {
+      setConnecting(false);
+    }
+  }
   async function send(value = message) {
     const prompt = value.trim();
     if (!prompt || busy) return;
@@ -623,6 +674,8 @@ function App() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             prompt,
+            provider: model.provider,
+            model: model.model,
             files: context,
             active: context[0]?.path,
           }),
@@ -746,14 +799,11 @@ function App() {
               type="button"
               onClick={() => showModal("arena")}
               disabled={busy}
-              title={
-                model.provider === "arena"
-                  ? "Настройки подключения Arena.ai"
-                  : "Подключить Arena.ai"
-              }
+              aria-label="Настройки модели"
+              title="Настройки модели"
             >
-              <Link2 size={16} /> <span>Arena.ai</span>
-              {model.provider === "arena" && <i className="status-dot" />}
+              <Link2 size={16} /> <span>Модель</span>
+              {model.mode === "ai" && <i className="status-dot" />}
             </button>
           )}
           <button
@@ -1064,9 +1114,11 @@ function App() {
                   <i />{" "}
                   {model.provider === "arena"
                     ? "Arena.ai · API"
-                    : model.mode === "demo"
-                      ? "Демо-режим"
-                      : "ИИ подключён"}
+                    : model.provider === "ollama"
+                      ? "Ollama · локально"
+                      : model.mode === "demo"
+                        ? "Демо-режим"
+                        : "ИИ подключён"}
                 </span>
               </div>
               <IconButton
@@ -1207,7 +1259,9 @@ function App() {
               <p className="chat-note">
                 <ShieldCheck size={13} />{" "}
                 {model.mode === "ai" && attach && shareable(active)
-                  ? "Прикреплённый файл передаётся модели"
+                  ? model.provider === "ollama"
+                    ? "Файл обрабатывается на этом компьютере"
+                    : "Прикреплённый файл передаётся модели"
                   : "Изменения только с вашего согласия"}
               </p>
             </div>
@@ -1255,7 +1309,7 @@ function App() {
               <span className="agent-symbol">
                 <Link2 size={19} />
               </span>
-              <h2 id="arena-title">Подключение Arena.ai</h2>
+              <h2 id="arena-title">Подключение модели</h2>
               <IconButton
                 label="Закрыть"
                 onClick={() => setModal(null)}
@@ -1264,7 +1318,120 @@ function App() {
                 <X size={18} />
               </IconButton>
             </div>
-            {model.provider === "arena" ? (
+            <div
+              className="provider-options"
+              role="group"
+              aria-label="Источник модели"
+            >
+              <button
+                className="secondary-button"
+                aria-pressed={providerTab === "ollama"}
+                disabled={connecting}
+                onClick={() => {
+                  setProviderTab("ollama");
+                  setError("");
+                }}
+              >
+                Ollama · без ключа
+              </button>
+              <button
+                className="secondary-button"
+                aria-pressed={providerTab === "arena"}
+                disabled={connecting}
+                onClick={() => {
+                  setProviderTab("arena");
+                  setError("");
+                }}
+              >
+                Arena.ai · с ключом
+              </button>
+            </div>
+            {providerTab === "ollama" ? (
+              model.provider === "ollama" ? (
+                <>
+                  <p>
+                    Подключена локальная модель: <strong>{model.model}</strong>.
+                  </p>
+                  <div className="dialog-actions">
+                    <button
+                      className="secondary-button"
+                      disabled={connecting}
+                      onClick={() => ollamaAction("disconnect")}
+                    >
+                      Отключить
+                    </button>
+                    <button
+                      className="primary-button"
+                      disabled={connecting}
+                      onClick={() => setModal(null)}
+                    >
+                      Готово
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <p>
+                    Установите и запустите{" "}
+                    <a
+                      href="https://ollama.com/download"
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      Ollama <ArrowUpRight size={12} />
+                    </a>
+                    . В PowerShell скачайте модель для кода:
+                  </p>
+                  <p className="install-command">
+                    <code>ollama pull qwen2.5-coder:3b</code>
+                  </p>
+                  <p className="muted">
+                    После загрузки модели ключ и интернет не нужны. Запросы и
+                    прикреплённые файлы обрабатываются на этом компьютере.
+                  </p>
+                  {ollamaModels?.length === 0 && (
+                    <p role="status">
+                      Локальных моделей пока нет. Скачайте модель и нажмите
+                      «Найти модели» снова.
+                    </p>
+                  )}
+                  {ollamaModels?.length > 0 && (
+                    <>
+                      <label htmlFor="ollama-model">Установленная модель</label>
+                      <select
+                        id="ollama-model"
+                        disabled={connecting}
+                        value={ollamaChoice}
+                        onChange={(e) => setOllamaChoice(e.target.value)}
+                      >
+                        {ollamaModels.map((name) => (
+                          <option key={name} value={name}>
+                            {name}
+                          </option>
+                        ))}
+                      </select>
+                    </>
+                  )}
+                  <div className="dialog-actions">
+                    <button
+                      className="secondary-button"
+                      disabled={connecting}
+                      onClick={() => ollamaAction("list")}
+                    >
+                      Найти модели
+                    </button>
+                    <button
+                      className="primary-button"
+                      disabled={connecting || !ollamaChoice}
+                      onClick={() => ollamaAction("connect")}
+                    >
+                      Подключить Ollama
+                    </button>
+                  </div>
+                  {connecting && <p role="status">Проверяем Ollama…</p>}
+                </>
+              )
+            ) : model.provider === "arena" ? (
               <>
                 <p>
                   Arena API подключён. Модель: <strong>{model.model}</strong>.
@@ -1381,8 +1548,9 @@ function App() {
                 </p>
                 {model.mode === "ai" && (
                   <p className="muted">
-                    Отправленные задачи и прикреплённые файлы передаются
-                    поставщику модели.
+                    {model.provider === "ollama"
+                      ? "Задачи и прикреплённые файлы получает локальная Ollama."
+                      : "Отправленные задачи и прикреплённые файлы передаются поставщику модели."}
                   </p>
                 )}
               </>
