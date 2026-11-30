@@ -19,6 +19,7 @@ import {
   FolderPlus,
   Info,
   LayoutPanelLeft,
+  Link2,
   PanelRight,
   Plus,
   Save,
@@ -370,7 +371,8 @@ function App() {
     [busy, setBusy] = useState(false),
     [writing, setWriting] = useState(false),
     [model, setModel] = useState({ mode: "demo", model: "Демо-режим" }),
-    [attach, setAttach] = useState(true);
+    [attach, setAttach] = useState(true),
+    [connecting, setConnecting] = useState(false);
   const [review, setReview] = useState(null),
     [error, setError] = useState(""),
     [cursor, setCursor] = useState([1, 1]),
@@ -570,7 +572,7 @@ function App() {
         e.preventDefault();
         save();
       }
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !connecting) {
         setModal(null);
         setReview(null);
       }
@@ -578,6 +580,32 @@ function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
+  async function configureArena(event, disconnect = false) {
+    event.preventDefault();
+    if (connecting) return;
+    const data = disconnect
+      ? { disconnect: true }
+      : { key: new FormData(event.currentTarget).get("key") };
+    if (!disconnect) event.currentTarget.reset();
+    setConnecting(true);
+    setError("");
+    try {
+      const response = await fetch("/api/arena", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+      });
+      const status = await response.json();
+      if (!response.ok) throw Error(status.error || "Ошибка подключения.");
+      setModel(status);
+      setModal(null);
+      log(disconnect ? "Arena.ai отключена." : "Arena API подключён.");
+    } catch (e) {
+      setError(e.message || "Не удалось подключиться к Arena.ai.");
+    } finally {
+      setConnecting(false);
+    }
+  }
   async function send(value = message) {
     const prompt = value.trim();
     if (!prompt || busy) return;
@@ -712,6 +740,22 @@ function App() {
           <span className="workspace-label">Рабочая среда</span>
         </div>
         <div className="top-actions">
+          {model.desktop && (
+            <button
+              className="open-button arena-connect"
+              type="button"
+              onClick={() => showModal("arena")}
+              disabled={busy}
+              title={
+                model.provider === "arena"
+                  ? "Настройки подключения Arena.ai"
+                  : "Подключить Arena.ai"
+              }
+            >
+              <Link2 size={16} /> <span>Arena.ai</span>
+              {model.provider === "arena" && <i className="status-dot" />}
+            </button>
+          )}
           <button
             className="open-button"
             onClick={() => showModal("folder")}
@@ -1017,7 +1061,12 @@ function App() {
               <div className="agent-heading">
                 <strong>Агент Arena</strong>
                 <span>
-                  <i /> {model.mode === "demo" ? "Демо-режим" : "ИИ подключён"}
+                  <i />{" "}
+                  {model.provider === "arena"
+                    ? "Arena.ai · API"
+                    : model.mode === "demo"
+                      ? "Демо-режим"
+                      : "ИИ подключён"}
                 </span>
               </div>
               <IconButton
@@ -1193,7 +1242,101 @@ function App() {
           </span>
         </div>
       </footer>
-      {modal && (
+      {modal === "arena" && (
+        <div className="overlay" onClick={() => !connecting && setModal(null)}>
+          <section
+            className="dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="arena-title"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="dialog-head">
+              <span className="agent-symbol">
+                <Link2 size={19} />
+              </span>
+              <h2 id="arena-title">Подключение Arena.ai</h2>
+              <IconButton
+                label="Закрыть"
+                onClick={() => setModal(null)}
+                disabled={connecting}
+              >
+                <X size={18} />
+              </IconButton>
+            </div>
+            {model.provider === "arena" ? (
+              <>
+                <p>
+                  Arena API подключён. Модель: <strong>{model.model}</strong>.
+                </p>
+                <div className="dialog-actions">
+                  <button
+                    className="secondary-button"
+                    onClick={(e) => configureArena(e, true)}
+                    disabled={connecting}
+                  >
+                    Отключить
+                  </button>
+                  <button
+                    className="primary-button"
+                    onClick={() => setModal(null)}
+                    disabled={connecting}
+                  >
+                    Готово
+                  </button>
+                </div>
+              </>
+            ) : (
+              <form onSubmit={configureArena}>
+                <p>
+                  Создайте ключ на{" "}
+                  <a
+                    href="https://platform.arena.ai/dashboard/keys"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    портале Arena.ai <ArrowUpRight size={12} />
+                  </a>
+                  . Рабочая область должна разрешать запросы через API сторонних
+                  приложений.
+                </p>
+                <label htmlFor="arena-key">Ключ Arena API</label>
+                <input
+                  id="arena-key"
+                  name="key"
+                  type="password"
+                  autoComplete="off"
+                  spellCheck={false}
+                  autoFocus
+                  maxLength={512}
+                  required
+                  disabled={connecting}
+                />
+                <p className="muted">
+                  Ключ останется в памяти программы до закрытия. Arena.ai
+                  получает текст запроса и содержимое прикреплённого файла.
+                </p>
+                <div className="dialog-actions">
+                  <button
+                    className="primary-button"
+                    type="submit"
+                    disabled={connecting}
+                  >
+                    <Link2 size={15} />{" "}
+                    {connecting ? "Проверяем…" : "Подключить"}
+                  </button>
+                </div>
+              </form>
+            )}
+            {error && (
+              <p className="dialog-error" role="alert">
+                {error}
+              </p>
+            )}
+          </section>
+        </div>
+      )}
+      {modal && modal !== "arena" && (
         <div className="overlay" onClick={() => setModal(null)}>
           <section
             className="dialog"

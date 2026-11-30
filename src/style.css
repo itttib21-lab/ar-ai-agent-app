@@ -1226,3 +1226,23 @@ svg {
 .secondary-button:disabled {
   opacity: 0.4;
 }
+.dialog a {
+  color: var(--mint);
+  text-underline-offset: 2px;
+}
+.primary-button:disabled {
+  opacity: 0.55;
+}
+.arena-connect {
+  color: #b9c7d9;
+  border-color: #344354;
+  background: #1a222d;
+}
+.arena-connect:hover {
+  color: #e0fff4;
+}
+@media (max-width: 370px) {
+  .arena-connect span {
+    display: none;
+  }
+}
